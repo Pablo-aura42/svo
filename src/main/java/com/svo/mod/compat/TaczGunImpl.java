@@ -10,6 +10,7 @@ import com.tacz.guns.api.item.gun.FireMode;
 import com.tacz.guns.resource.index.CommonGunIndex;
 import com.tacz.guns.resource.pojo.data.gun.BulletData;
 import com.tacz.guns.resource.pojo.data.gun.GunData;
+import com.tacz.guns.sound.SoundManager;
 import com.tacz.guns.util.DefaultGunAttachments;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
@@ -159,6 +160,34 @@ final class TaczGunImpl {
             case IS_BOLTING -> TaczCompat.ShootOutcome.IS_BOLTING;
             default -> TaczCompat.ShootOutcome.OTHER;
         };
+    }
+
+    static void playShootSound(LivingEntity shooter, ItemStack gunStack) {
+        sendGunSound(shooter, gunStack, SoundManager.SHOOT_3P_SOUND, 64,
+                0.8F, 0.9F + shooter.getRandom().nextFloat() * 0.125F);
+    }
+
+    static void playReloadSound(LivingEntity shooter, ItemStack gunStack) {
+        sendGunSound(shooter, gunStack, SoundManager.RELOAD_EMPTY_SOUND, 16, 0.8F, 1.0F);
+    }
+
+    static void playBoltSound(LivingEntity shooter, ItemStack gunStack) {
+        sendGunSound(shooter, gunStack, SoundManager.BOLT_SOUND, 16, 0.8F, 1.0F);
+    }
+
+    /** Отправляет ближайшим игрокам штатный звук TACZ для ствола (gunId + displayId из стака). */
+    private static void sendGunSound(LivingEntity shooter, ItemStack gunStack, String soundName,
+                                     int distance, float volume, float pitch) {
+        ResourceLocation gunId = getGunId(gunStack);
+        if (gunId == null) {
+            return;
+        }
+        IGun gun = IGun.getIGunOrNull(gunStack);
+        ResourceLocation displayId = gun == null ? null : gun.getGunDisplayId(gunStack);
+        if (displayId == null) {
+            displayId = gunId;
+        }
+        SoundManager.sendSoundToNearby(shooter, distance, gunId, displayId, soundName, volume, pitch);
     }
 
     static ItemStack createGun(ResourceLocation gunId, int ammoCount) {

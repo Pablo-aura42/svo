@@ -499,12 +499,14 @@ public class RTSSoldierEntity extends PathfinderMob {
         switch (outcome) {
             case SUCCESS -> {
                 this.entityData.set(DATA_LAST_SHOT_TIME, (int) this.level().getGameTime());
+                TaczCompat.playShootSound(this);
                 this.spawnMuzzleFlash();
             }
             case NO_AMMO -> {
                 if (this.getReserveAmmo() > 0) {
                     if (!this.isReloadingAnimation()) {
                         this.startReloadAnimation();
+                        TaczCompat.playReloadSound(this);
                     }
                     TaczCompat.reload(this);
                 } else {
@@ -512,7 +514,10 @@ public class RTSSoldierEntity extends PathfinderMob {
                     this.stopRangedCombat();
                 }
             }
-            case NEED_BOLT -> TaczCompat.bolt(this);
+            case NEED_BOLT -> {
+                TaczCompat.bolt(this);
+                TaczCompat.playBoltSound(this);
+            }
             case NOT_DRAW -> TaczCompat.drawGun(this);
             default -> {
                 // COOL_DOWN / IS_DRAWING / IS_RELOADING / IS_BOLTING — ждём следующий тик.

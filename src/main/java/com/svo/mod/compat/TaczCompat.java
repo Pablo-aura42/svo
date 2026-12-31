@@ -169,6 +169,27 @@ public final class TaczCompat {
         return TaczGunImpl.shoot(shooter, pitch, yaw);
     }
 
+    /** Звук выстрела TACZ (shoot_3p) для всех игроков в радиусе слышимости. */
+    public static void playShootSound(LivingEntity shooter) {
+        if (isLoaded()) {
+            TaczGunImpl.playShootSound(shooter, shooter.getMainHandItem());
+        }
+    }
+
+    /** Звук перезарядки TACZ (reload_empty). */
+    public static void playReloadSound(LivingEntity shooter) {
+        if (isLoaded()) {
+            TaczGunImpl.playReloadSound(shooter, shooter.getMainHandItem());
+        }
+    }
+
+    /** Звук передёргивания затвора TACZ (bolt). */
+    public static void playBoltSound(LivingEntity shooter) {
+        if (isLoaded()) {
+            TaczGunImpl.playBoltSound(shooter, shooter.getMainHandItem());
+        }
+    }
+
     /**
      * Создает ItemStack ствола TACZ. {@code ammoCount < 0} — полный магазин.
      * Возвращает {@link ItemStack#EMPTY}, если TACZ нет или ствол недоступен.
