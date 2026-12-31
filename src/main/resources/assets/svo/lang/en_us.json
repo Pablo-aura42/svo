@@ -1,0 +1,13 @@
+{
+  "entity.svo.rts_soldier": "Soldier",
+  "item.svo.soldier_spawner": "Soldier Token",
+  "item.svo.command_tablet": "Command Tablet",
+  "item.svo.ammo_box": "Ammo Box",
+  "message.svo.no_soldiers": "No soldiers under your command nearby",
+  "message.svo.move_order": "Move order: %s soldier(s)",
+  "message.svo.attack_order": "Attack order: %s soldier(s)",
+  "screen.svo.rts_title": "Command Tablet",
+  "screen.svo.rts_hint": "LMB — select unit, drag — select group, Shift+LMB — add/remove",
+  "screen.svo.rts_hint2": "RMB — order selected, WASD — camera, arrows — tilt/rotate, wheel — zoom, Esc — exit",
+  "screen.svo.rts_selected": "Selected units: %s"
+}

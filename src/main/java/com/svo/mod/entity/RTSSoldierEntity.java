@@ -1,0 +1,481 @@
+package com.svo.mod.entity;
+
+import com.svo.mod.compat.TaczCompat;
+import com.svo.mod.entity.ai.AttackTargetGoal;
+import com.svo.mod.entity.ai.MoveToClickGoal;
+import com.svo.mod.item.AmmoBoxItem;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
+
+import javax.annotation.Nullable;
+import java.util.UUID;
+
+/**
+ * Базовый юнит RTS. Передвигается по приказу игрока (см. {@link MoveToClickGoal}),
+ * хранит текущее оружие TACZ (в основной руке) и запас патронов.
+ */
+public class RTSSoldierEntity extends PathfinderMob {
+    private static final EntityDataAccessor<Integer> DATA_RESERVE_AMMO =
+            SynchedEntityData.defineId(RTSSoldierEntity.class, EntityDataSerializers.INT);
+    private static final String TAG_GUN_ID = "SvoGunId";
+    private static final String TAG_RESERVE_AMMO = "SvoReserveAmmo";
+    /** Максимальный поворот солдата к точке прицеливания за тик, градусы. */
+    private static final float AIM_TURN_SPEED = 20.0F;
+    /** Допустимое отклонение от расчётной точки прицеливания перед выстрелом, градусы. */
+    private static final double FIRE_ANGLE_TOLERANCE = 2.0D;
+    /** Смещение точки вылета пули TACZ ниже глаз (см. EntityKineticBullet). */
+    private static final double MUZZLE_EYE_DROP = 0.1D;
+
+    @Nullable
+    private UUID owner;
+    @Nullable
+    private Vec3 moveTarget;
+    @Nullable
+    private Entity attackTarget;
+    @Nullable
+    private AttackMode attackMode;
+    private double attackStandoffDistance;
+    private boolean aiming;
+    @Nullable
+    private ResourceLocation gunId;
+    private boolean weaponInitialized;
+    /** Идёт ли сейчас прицеливание/стрельба по текущей цели (только сервер). */
+    private boolean rangedCombatActive;
+
+    public RTSSoldierEntity(EntityType<? extends PathfinderMob> entityType, Level level) {
+        super(entityType, level);
+    }
+
+    @Override
+    protected void defineSynchedData() {
+        super.defineSynchedData();
+        this.entityData.define(DATA_RESERVE_AMMO, 0);
+    }
+
+    public static AttributeSupplier.Builder createAttributes() {
+        return PathfinderMob.createMobAttributes()
+                .add(Attributes.MAX_HEALTH, 20.0D)
+                .add(Attributes.MOVEMENT_SPEED, 0.25D)
+                .add(Attributes.FOLLOW_RANGE, 48.0D)
+                .add(Attributes.ATTACK_DAMAGE, 4.0D)
+                .add(Attributes.ARMOR, 2.0D);
+    }
+
+    @Override
+    protected void registerGoals() {
+        this.goalSelector.addGoal(0, new AttackTargetGoal(this));
+        this.goalSelector.addGoal(1, new MoveToClickGoal(this));
+    }
+
+    @Override
+    public boolean requiresCustomPersistence() {
+        return true;
+    }
+
+    @Override
+    public boolean removeWhenFarAway(double distanceToClosestPlayer) {
+        return false;
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (this.level().isClientSide) {
+            return;
+        }
+        // Для /summon и прочих способов спавна без жетона: выдать оружие по умолчанию.
+        if (!this.weaponInitialized) {
+            this.weaponInitialized = true;
+            if (this.getMainHandItem().isEmpty() && TaczCompat.isLoaded()) {
+                this.equipDefaultGun();
+            }
+        }
+        this.syncReserveAmmoWithGun();
+    }
+
+    /**
+     * Запас патронов солдата хранится в NBT ствола TACZ (DummyAmmo), чтобы TACZ мог
+     * перезаряжать ствол не-игроку. Здесь переносим изменения из ствола в синхронизируемое поле.
+     */
+    private void syncReserveAmmoWithGun() {
+        if (!TaczCompat.isLoaded()) {
+            return;
+        }
+        ItemStack gunStack = this.getMainHandItem();
+        if (TaczCompat.getGunId(gunStack) == null) {
+            return;
+        }
+        if (!TaczCompat.hasDummyAmmo(gunStack)) {
+            TaczCompat.setDummyAmmo(gunStack, this.getReserveAmmo());
+            return;
+        }
+        int dummyAmmo = TaczCompat.getDummyAmmo(gunStack);
+        if (dummyAmmo != this.getReserveAmmo()) {
+            this.setReserveAmmo(dummyAmmo);
+        }
+    }
+
+    @Override
+    protected InteractionResult mobInteract(Player player, InteractionHand hand) {
+        if (!this.isOwnedBy(player)) {
+            return super.mobInteract(player, hand);
+        }
+        ItemStack heldStack = player.getItemInHand(hand);
+        // ПКМ коробкой патронов по солдату — пополнить запас патронов.
+        if (heldStack.getItem() instanceof AmmoBoxItem) {
+            if (!this.hasRangedWeapon()) {
+                return super.mobInteract(player, hand);
+            }
+            if (!this.level().isClientSide) {
+                this.addAmmo(AmmoBoxItem.AMMO_PER_BOX);
+                if (!player.getAbilities().instabuild) {
+                    heldStack.shrink(1);
+                }
+                this.level().playSound(null, this.blockPosition(), SoundEvents.ARMOR_EQUIP_IRON,
+                        SoundSource.NEUTRAL, 0.8F, 1.2F);
+            }
+            return InteractionResult.sidedSuccess(this.level().isClientSide);
+        }
+        ResourceLocation heldGunId = TaczCompat.getGunId(heldStack);
+        if (heldGunId == null) {
+            return super.mobInteract(player, hand);
+        }
+        // ПКМ стволом TACZ по солдату — выдать ему такой же ствол.
+        if (!this.level().isClientSide) {
+            this.equipGun(heldGunId);
+        }
+        return InteractionResult.sidedSuccess(this.level().isClientSide);
+    }
+
+    @Override
+    public void addAdditionalSaveData(CompoundTag tag) {
+        super.addAdditionalSaveData(tag);
+        ResourceLocation currentGunId = this.getGunId();
+        if (currentGunId != null) {
+            tag.putString(TAG_GUN_ID, currentGunId.toString());
+        }
+        tag.putInt(TAG_RESERVE_AMMO, this.getReserveAmmo());
+    }
+
+    @Override
+    public void readAdditionalSaveData(CompoundTag tag) {
+        super.readAdditionalSaveData(tag);
+        this.gunId = tag.contains(TAG_GUN_ID, Tag.TAG_STRING)
+                ? ResourceLocation.tryParse(tag.getString(TAG_GUN_ID))
+                : null;
+        this.setReserveAmmo(tag.getInt(TAG_RESERVE_AMMO));
+        if (this.gunId != null && TaczCompat.isLoaded()
+                && TaczCompat.getGunId(this.getMainHandItem()) == null) {
+            ItemStack gunStack = TaczCompat.createGun(this.gunId, -1);
+            if (!gunStack.isEmpty()) {
+                this.setItemSlot(EquipmentSlot.MAINHAND, gunStack);
+            }
+        }
+        ItemStack mainHand = this.getMainHandItem();
+        if (TaczCompat.isLoaded() && TaczCompat.getGunId(mainHand) != null) {
+            TaczCompat.setDummyAmmo(mainHand, this.getReserveAmmo());
+        }
+    }
+
+    @Nullable
+    public ResourceLocation getGunId() {
+        if (this.gunId != null) {
+            return this.gunId;
+        }
+        ResourceLocation handGunId = TaczCompat.getGunId(this.getMainHandItem());
+        if (handGunId != null) {
+            this.gunId = handGunId;
+        }
+        return handGunId;
+    }
+
+    public int getReserveAmmo() {
+        return this.entityData.get(DATA_RESERVE_AMMO);
+    }
+
+    public void setReserveAmmo(int amount) {
+        this.entityData.set(DATA_RESERVE_AMMO, Math.max(0, amount));
+    }
+
+    public void addReserveAmmo(int amount) {
+        if (amount != 0) {
+            this.setReserveAmmo(this.getReserveAmmo() + amount);
+            ItemStack gunStack = this.getMainHandItem();
+            if (TaczCompat.isLoaded() && TaczCompat.getGunId(gunStack) != null) {
+                TaczCompat.setDummyAmmo(gunStack, this.getReserveAmmo());
+            }
+        }
+    }
+
+    /** Пополняет запас патронов (только сервер). Возвращает, сколько патронов добавлено. */
+    public int addAmmo(int rounds) {
+        if (this.level().isClientSide || rounds <= 0) {
+            return 0;
+        }
+        this.addReserveAmmo(rounds);
+        return rounds;
+    }
+
+    public int getCurrentMagazineAmmo() {
+        return TaczCompat.getCurrentAmmo(this.getMainHandItem());
+    }
+
+    /** Есть ли в основной руке ствол TACZ с известной дальностью. */
+    public boolean hasRangedWeapon() {
+        if (!TaczCompat.isLoaded()) {
+            return false;
+        }
+        ResourceLocation handGunId = TaczCompat.getGunId(this.getMainHandItem());
+        return handGunId != null && TaczCompat.getEffectiveRange(handGunId) > 0.0D;
+    }
+
+    /** Есть ли чем стрелять: патроны в магазине или в запасе. */
+    public boolean hasAnyAmmo() {
+        return this.getCurrentMagazineAmmo() > 0 || this.getReserveAmmo() > 0;
+    }
+
+    /**
+     * Итоговый тип атаки: без ствола или без патронов — ближний бой.
+     * Пустой магазин при непустом запасе остаётся огнестрелом (солдат перезарядится).
+     */
+    public AttackMode resolveAttackMode() {
+        if (this.attackMode == AttackMode.MELEE) {
+            return AttackMode.MELEE;
+        }
+        return this.hasRangedWeapon() && this.hasAnyAmmo() ? AttackMode.RANGED : AttackMode.MELEE;
+    }
+
+    /** Дистанция, к которой солдат стремится при стрельбе (или 0 — авто по стволу). */
+    public double getAttackStandoffDistance() {
+        return this.attackStandoffDistance;
+    }
+
+    /** Дистанция стрельбы: заданная приказом или дальность текущего ствола. */
+    public double getAttackRange() {
+        if (this.attackStandoffDistance > 0.0D) {
+            return this.attackStandoffDistance;
+        }
+        ResourceLocation handGunId = TaczCompat.getGunId(this.getMainHandItem());
+        double range = TaczCompat.getEffectiveRange(handGunId);
+        return range > 0.0D ? range : 2.0D;
+    }
+
+    public boolean isAiming() {
+        return this.aiming;
+    }
+
+    public void setAiming(boolean aiming) {
+        this.aiming = aiming;
+    }
+
+    /** Сбрасывает состояние прицеливания/перезарядки TACZ при выходе из огневого боя. */
+    public void stopRangedCombat() {
+        this.aiming = false;
+        if (!this.rangedCombatActive) {
+            return;
+        }
+        this.rangedCombatActive = false;
+        if (!this.level().isClientSide && TaczCompat.isLoaded()) {
+            TaczCompat.aim(this, false);
+            if (TaczCompat.isReloading(this)) {
+                TaczCompat.cancelReload(this);
+            }
+        }
+    }
+
+    /** Выдает оружие по умолчанию (M4A1), если TACZ установлен. */
+    public boolean equipDefaultGun() {
+        return this.equipGun(TaczCompat.DEFAULT_GUN);
+    }
+
+    /** Выдает солдату ствол TACZ по id (полный магазин + запас патронов). Только на сервере. */
+    public boolean equipGun(@Nullable ResourceLocation newGunId) {
+        if (this.level().isClientSide || !TaczCompat.isLoaded()) {
+            return false;
+        }
+        if (!TaczCompat.isGunAvailable(newGunId)) {
+            return false;
+        }
+        ItemStack gunStack = TaczCompat.createGun(newGunId, -1);
+        if (gunStack.isEmpty()) {
+            return false;
+        }
+        this.stopRangedCombat();
+        this.gunId = newGunId;
+        this.setItemSlot(EquipmentSlot.MAINHAND, gunStack);
+        int reserve = TaczCompat.getMagazineSize(newGunId) * TaczCompat.DEFAULT_RESERVE_MAGAZINES;
+        this.setReserveAmmo(reserve);
+        TaczCompat.setDummyAmmo(gunStack, reserve);
+        return true;
+    }
+
+    /** Переключает солдата на следующий доступный ствол из списка. */
+    public boolean cycleGun() {
+        return this.equipGun(TaczCompat.nextAllowedGun(this.getGunId()));
+    }
+
+    public void setOwner(@Nullable Player player) {
+        this.owner = player == null ? null : player.getUUID();
+    }
+
+    /** Юнит без владельца (например, /summon) слушается любого игрока. */
+    public boolean isOwnedBy(Player player) {
+        return this.owner == null || this.owner.equals(player.getUUID());
+    }
+
+    public void commandMoveTo(Vec3 target) {
+        this.moveTarget = target;
+        this.attackTarget = null;
+        this.stopRangedCombat();
+    }
+
+    @Nullable
+    public Vec3 getMoveTarget() {
+        return this.moveTarget;
+    }
+
+    public void clearMoveTarget() {
+        this.moveTarget = null;
+    }
+
+    public void commandAttack(Entity target) {
+        this.commandAttack(target, AttackMode.AUTO, 0.0D);
+    }
+
+    public void commandAttack(Entity target, @Nullable AttackMode mode, double standoffDistance) {
+        this.stopRangedCombat();
+        this.attackTarget = target;
+        this.attackMode = mode == null ? AttackMode.AUTO : mode;
+        this.attackStandoffDistance = Double.isFinite(standoffDistance) && standoffDistance > 0.0D
+                ? Math.min(standoffDistance, 128.0D)
+                : 0.0D;
+        this.moveTarget = null;
+        this.aiming = false;
+    }
+
+    @Nullable
+    public Entity getAttackTargetEntity() {
+        return this.attackTarget;
+    }
+
+    @Nullable
+    public AttackMode getAttackMode() {
+        return this.attackMode;
+    }
+
+    public void clearAttackTarget() {
+        this.stopRangedCombat();
+        this.attackTarget = null;
+        this.attackMode = null;
+        this.attackStandoffDistance = 0.0D;
+        this.aiming = false;
+    }
+
+    /**
+     * Один тик огневого боя: прицеливание с учётом баллистики TACZ, выстрел с кулдауном TACZ,
+     * перезарядка при пустом магазине и bolt-цикл для ручной затворной винтовки.
+     * Вызывать только на сервере, когда цель в зоне огня и есть линия видимости.
+     */
+    public void tickRangedAttack(Entity target) {
+        if (this.level().isClientSide || !TaczCompat.isLoaded() || !this.hasRangedWeapon()) {
+            return;
+        }
+        if (!this.rangedCombatActive) {
+            this.rangedCombatActive = true;
+            TaczCompat.drawGun(this);
+        }
+        this.aiming = true;
+        TaczCompat.aim(this, true);
+
+        // Ось Y (поворот) держим у цели (LookControl в Goal), ось X доводим до
+        // компенсированной вертикальной позиции пули (падение гравитации).
+        float desiredPitch = this.computeAimPitch(target);
+        this.rotateTowards(desiredPitch);
+
+        if (Math.abs(Mth.wrapDegrees(desiredPitch - this.getXRot())) > FIRE_ANGLE_TOLERANCE) {
+            return;
+        }
+        // Ждём завершения доставания ствола и прицеливания (точность TACZ для AIM-режима).
+        if (TaczCompat.getAimingProgress(this) < 0.999F) {
+            return;
+        }
+        if (TaczCompat.isReloading(this) || TaczCompat.isBolting(this)) {
+            return;
+        }
+
+        // pitch/yaw не передаются — TACZ берёт направление из текущего
+        // поворота солдата (LookControl держит ось Y у цели, rotateTowards — ось X).
+        TaczCompat.ShootOutcome outcome = TaczCompat.shoot(this, null, null);
+        switch (outcome) {
+            case NO_AMMO -> {
+                if (this.getReserveAmmo() > 0) {
+                    TaczCompat.reload(this);
+                } else {
+                    // Патронов нет ни в магазине, ни в запасе — выходим из огневого боя.
+                    this.stopRangedCombat();
+                }
+            }
+            case NEED_BOLT -> TaczCompat.bolt(this);
+            case NOT_DRAW -> TaczCompat.drawGun(this);
+            default -> {
+                // SUCCESS / COOL_DOWN / IS_DRAWING / IS_RELOADING / IS_BOLTING — ждём следующий тик.
+            }
+        }
+    }
+
+    /** Доводит ось X (наклон) к запрошенной pitch за тики не быстрее 20 градусов/тик. */
+    private void rotateTowards(float desiredPitch) {
+        float pitchDelta = Mth.clamp(Mth.wrapDegrees(desiredPitch - this.getXRot()), -AIM_TURN_SPEED, AIM_TURN_SPEED);
+        float pitch = Mth.clamp(this.getXRot() + pitchDelta, -90.0F, 90.0F);
+        this.setXRot(pitch);
+        this.setYHeadRot(this.getYRot());
+    }
+
+    /**
+     * Вычисляет pitch (угол возвышения, градусы, положительный — вверх) для попадания
+     * в центр цели с учётом баллистики TACZ: старт от точки выстрела (глаз минус 0.1),
+     * пуля летит distance / v тиков, гравитация g отнимает g * t^2 / 2 по y,
+     * цель движется — ведём её на время полёта.
+     */
+    private float computeAimPitch(Entity target) {
+        Vec3 from = new Vec3(this.getX(), this.getEyeY() - MUZZLE_EYE_DROP, this.getZ());
+        Vec3 aimPoint = target.getBoundingBox().getCenter();
+        double dx = aimPoint.x - from.x;
+        double dz = aimPoint.z - from.z;
+        double dy = aimPoint.y - from.y;
+        TaczCompat.Ballistics ballistics = TaczCompat.getBallistics(this.getGunId());
+        double horizontal = Math.hypot(dx, dz);
+        if (ballistics == null || !(ballistics.speed() > 0.0F) || horizontal < 1.0E-4D) {
+            float pitch = (float) Math.toDegrees(Math.atan2(dy, Math.max(horizontal, 1.0E-4D)));
+            return Mth.clamp(pitch, -90.0F, 90.0F);
+        }
+        double v = ballistics.speedPerTick();
+        double distance = horizontal;
+        double t = distance / v;
+        // Упреждение: ведём цель на время полёта пули.
+        double leadY = target.getDeltaMovement().y * t;
+        double climb = (dy + leadY + 0.5D * ballistics.gravity() * t * t) / (v * t);
+        climb = Math.max(-1.0D, Math.min(1.0D, climb));
+        float pitch = (float) Math.toDegrees(Math.asin(climb));
+        return Mth.clamp(pitch, -90.0F, 90.0F);
+    }
+}

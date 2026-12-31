@@ -1,0 +1,13 @@
+{
+  "entity.svo.rts_soldier": "Солдат",
+  "item.svo.soldier_spawner": "Жетон солдата",
+  "item.svo.command_tablet": "Планшет командира",
+  "item.svo.ammo_box": "Коробка патронов",
+  "message.svo.no_soldiers": "Рядом нет солдат под вашим командованием",
+  "message.svo.move_order": "Приказ на движение: %s солдат(а)",
+  "message.svo.attack_order": "Приказ на атаку: %s солдат(а)",
+  "screen.svo.rts_title": "Командный планшет",
+  "screen.svo.rts_hint": "ЛКМ — выбрать юнита, рамка — выбрать группу, Shift+ЛКМ — добавить/убрать",
+  "screen.svo.rts_hint2": "ПКМ — приказ выбранным, WASD — камера, стрелки — наклон/поворот, колесо — зум, Esc — выход",
+  "screen.svo.rts_selected": "Выбрано юнитов: %s"
+}
