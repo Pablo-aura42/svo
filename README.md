@@ -27,3 +27,8 @@ RTS-мод для Minecraft Forge 1.20.1: управление солдатам�
 
 - `docs/ROADMAP.txt` — этапы и пункты
 - `docs/STAGE2_PLAN.md` — этап 2 (боевка + TACZ) и статус выполнения
+
+## Лицензия
+
+- Код мода — MIT (см. `LICENSE`).
+- `LICENSE.txt` — текст LGPL 2.1 из Forge MDK.
