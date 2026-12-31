@@ -35,6 +35,9 @@ public class AttackTargetGoal extends Goal {
         if (target == null || target == soldier || !target.isAlive() || target.isRemoved()) {
             return false;
         }
+        if (soldier.isFriendlyTo(target)) {
+            return false;
+        }
         if (target instanceof Player player && player.isSpectator()) {
             return false;
         }

@@ -152,3 +152,16 @@
 
 ---
 Сохранено: 2026-12-31. Подпись: Виталик.
+
+## Выполнено — п.8 (2026-12-31)
+
+П.8 выполнен:
+- Урон от пуль TACZ: урон наносит штатная пуля `EntityKineticBullet`; в `createDamageSources` TACZ владелец-стрелок передаётся как `causingEntity`, поэтому `DamageSource.getEntity()` — солдат.
+- Запрет дружественного огня: новый `event/FriendlyFireEvents` (Forge `LivingAttackEvent`) отменяет урон живой цели, если атакующий — `RTSSoldierEntity` и цель для него дружественная (`isFriendlyTo`: сам солдат, солдаты того же владельца, владелец-игрок). Действует и для пуль, и для ближнего боя.
+- `RTSSoldierEntity.isFriendlyTo(Entity)`; `commandAttack` не принимает дружественную цель; `AttackTargetGoal` дополнительно отбрасывает дружественные цели.
+- Реакция на урон: `RTSSoldierEntity.hurt` вызывает `reactToDamage` — если солдат не занят другой живой целью, он контратакует напавшего (кроме своих, креатива и наблюдателей).
+- Реакция на смерть цели: `AttackTargetGoal.stop` при невалидной цели (мертва/удалена/вне радиуса) сбрасывает огневой бой (`stopRangedCombat`) и очищает цель (`clearAttackTarget`).
+- Версия мода — `2.8.0`. Сборка `./gradlew build` успешна; jar `svo-2.8.0.jar` обновлён в Prism/CurseForge/Desktop.
+
+---
+Сохранено: 2026-12-31. Подпись: Виталик.

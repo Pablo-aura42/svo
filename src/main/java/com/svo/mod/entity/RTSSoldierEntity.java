@@ -17,9 +17,11 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -29,6 +31,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
 import javax.annotation.Nullable;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -182,6 +185,57 @@ public class RTSSoldierEntity extends PathfinderMob {
         if (dummyAmmo != this.getReserveAmmo()) {
             this.setReserveAmmo(dummyAmmo);
         }
+    }
+
+    @Override
+    public boolean hurt(DamageSource source, float amount) {
+        boolean damaged = super.hurt(source, amount);
+        if (damaged && !this.level().isClientSide && !this.isDeadOrDying()) {
+            this.reactToDamage(source);
+        }
+        return damaged;
+    }
+
+    /** Реакция на получение урона: если солдат свободен, контратакует нападавшего. */
+    private void reactToDamage(DamageSource source) {
+        Entity attacker = source.getEntity();
+        if (attacker == null) {
+            attacker = source.getDirectEntity();
+        }
+        if (!(attacker instanceof LivingEntity living) || this.isFriendlyTo(living)) {
+            return;
+        }
+        if (living instanceof Player player && (player.isSpectator() || player.isCreative())) {
+            return;
+        }
+        if (!this.canAttack(living)) {
+            return;
+        }
+        // Приказ на другую живую цель не перебиваем; иначе — контратака.
+        if (this.attackTarget != null && this.attackTarget.isAlive() && this.attackTarget != living) {
+            return;
+        }
+        if (this.attackTarget == living) {
+            return;
+        }
+        this.commandAttack(living);
+    }
+
+    /**
+     * Свои ли это: сам солдат, солдат того же владельца или его владелец-игрок.
+     * Используется для запрета дружественного огня (см. {@code FriendlyFireEvents}).
+     */
+    public boolean isFriendlyTo(Entity other) {
+        if (other == this) {
+            return true;
+        }
+        if (other instanceof RTSSoldierEntity otherSoldier) {
+            return Objects.equals(this.owner, otherSoldier.owner);
+        }
+        if (other instanceof Player player) {
+            return this.isOwnedBy(player);
+        }
+        return false;
     }
 
     @Override
@@ -433,6 +487,9 @@ public class RTSSoldierEntity extends PathfinderMob {
     }
 
     public void commandAttack(Entity target, @Nullable AttackMode mode, double standoffDistance) {
+        if (this.isFriendlyTo(target)) {
+            return;
+        }
         this.stopRangedCombat();
         this.attackTarget = target;
         this.attackMode = mode == null ? AttackMode.AUTO : mode;
