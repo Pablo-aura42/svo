@@ -6,6 +6,8 @@ import com.svo.mod.entity.ai.MoveToClickGoal;
 import com.svo.mod.item.AmmoBoxItem;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.DoubleTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
@@ -48,8 +50,21 @@ public class RTSSoldierEntity extends PathfinderMob {
             SynchedEntityData.defineId(RTSSoldierEntity.class, EntityDataSerializers.BOOLEAN);
     private static final EntityDataAccessor<Integer> DATA_LAST_SHOT_TIME =
             SynchedEntityData.defineId(RTSSoldierEntity.class, EntityDataSerializers.INT);
+    /** Синхронизируемые на клиент id ствола и патроны в магазине. */
+    private static final EntityDataAccessor<String> DATA_GUN_ID =
+            SynchedEntityData.defineId(RTSSoldierEntity.class, EntityDataSerializers.STRING);
+    private static final EntityDataAccessor<Integer> DATA_MAGAZINE_AMMO =
+            SynchedEntityData.defineId(RTSSoldierEntity.class, EntityDataSerializers.INT);
+    private static final String TAG_OWNER = "SvoOwner";
     private static final String TAG_GUN_ID = "SvoGunId";
     private static final String TAG_RESERVE_AMMO = "SvoReserveAmmo";
+    private static final String TAG_MAGAZINE_AMMO = "SvoMagazineAmmo";
+    private static final String TAG_MOVE_TARGET = "SvoMoveTarget";
+    private static final String TAG_ATTACK_TARGET = "SvoAttackTarget";
+    private static final String TAG_ATTACK_MODE = "SvoAttackMode";
+    private static final String TAG_ATTACK_STANDOFF = "SvoAttackStandoff";
+    /** Сколько тиков ждём загрузки сущности-цели по UUID после чтения NBT. */
+    private static final int PENDING_TARGET_TIMEOUT_TICKS = 200;
     /** Страховочный таймаут анимации перезарядки, если TACZ так и не начал перезарядку. */
     private static final int RELOAD_ANIM_TIMEOUT_TICKS = 200;
     /** Максимальный поворот солдата к точке прицеливания за тик, градусы. */
@@ -76,6 +91,10 @@ public class RTSSoldierEntity extends PathfinderMob {
     /** Серверное отслеживание фактического старта/окончания перезарядки TACZ. */
     private boolean reloadAnimSeenActive;
     private int reloadAnimTicks;
+    /** Цель из NBT, которую ещё не удалось найти в мире (ждём загрузки чанка). */
+    @Nullable
+    private UUID pendingAttackTarget;
+    private int pendingAttackTargetTicks;
 
     public RTSSoldierEntity(EntityType<? extends PathfinderMob> entityType, Level level) {
         super(entityType, level);
@@ -88,6 +107,8 @@ public class RTSSoldierEntity extends PathfinderMob {
         this.entityData.define(DATA_AIMING, false);
         this.entityData.define(DATA_RELOADING, false);
         this.entityData.define(DATA_LAST_SHOT_TIME, -1000);
+        this.entityData.define(DATA_GUN_ID, "");
+        this.entityData.define(DATA_MAGAZINE_AMMO, 0);
     }
 
     public static AttributeSupplier.Builder createAttributes() {
@@ -129,7 +150,46 @@ public class RTSSoldierEntity extends PathfinderMob {
             }
         }
         this.syncReserveAmmoWithGun();
+        this.syncSyncedGunState();
+        this.tickPendingAttackTarget();
         this.tickReloadAnimation();
+    }
+
+    /** Обновляет синхронизируемые на клиент id ствола и число патронов в магазине (только сервер). */
+    private void syncSyncedGunState() {
+        ResourceLocation currentGunId = this.getGunId();
+        String gunIdString = currentGunId == null ? "" : currentGunId.toString();
+        if (!gunIdString.equals(this.entityData.get(DATA_GUN_ID))) {
+            this.entityData.set(DATA_GUN_ID, gunIdString);
+        }
+        int magazine = TaczCompat.isLoaded() ? TaczCompat.getCurrentAmmo(this.getMainHandItem()) : 0;
+        if (magazine != this.entityData.get(DATA_MAGAZINE_AMMO)) {
+            this.entityData.set(DATA_MAGAZINE_AMMO, magazine);
+        }
+    }
+
+    /** Пытается восстановить цель атаки из NBT, когда её сущность уже загружена в мир. */
+    private void tickPendingAttackTarget() {
+        if (this.pendingAttackTarget == null) {
+            return;
+        }
+        if (this.attackTarget != null) {
+            this.pendingAttackTarget = null;
+            return;
+        }
+        if (this.level() instanceof ServerLevel serverLevel) {
+            Entity resolved = serverLevel.getEntity(this.pendingAttackTarget);
+            if (resolved != null) {
+                this.pendingAttackTarget = null;
+                if (resolved.isAlive() && !resolved.isRemoved() && !this.isFriendlyTo(resolved)) {
+                    this.commandAttack(resolved, this.attackMode, this.attackStandoffDistance);
+                }
+                return;
+            }
+        }
+        if (++this.pendingAttackTargetTicks > PENDING_TARGET_TIMEOUT_TICKS) {
+            this.pendingAttackTarget = null;
+        }
     }
 
     /**
@@ -273,23 +333,45 @@ public class RTSSoldierEntity extends PathfinderMob {
     @Override
     public void addAdditionalSaveData(CompoundTag tag) {
         super.addAdditionalSaveData(tag);
+        if (this.owner != null) {
+            tag.putUUID(TAG_OWNER, this.owner);
+        }
         ResourceLocation currentGunId = this.getGunId();
         if (currentGunId != null) {
             tag.putString(TAG_GUN_ID, currentGunId.toString());
         }
         tag.putInt(TAG_RESERVE_AMMO, this.getReserveAmmo());
+        tag.putInt(TAG_MAGAZINE_AMMO, this.getCurrentMagazineAmmo());
+        if (this.moveTarget != null) {
+            ListTag moveList = new ListTag();
+            moveList.add(DoubleTag.valueOf(this.moveTarget.x));
+            moveList.add(DoubleTag.valueOf(this.moveTarget.y));
+            moveList.add(DoubleTag.valueOf(this.moveTarget.z));
+            tag.put(TAG_MOVE_TARGET, moveList);
+        }
+        if (this.attackTarget != null) {
+            tag.putUUID(TAG_ATTACK_TARGET, this.attackTarget.getUUID());
+        }
+        if (this.attackMode != null) {
+            tag.putByte(TAG_ATTACK_MODE, (byte) this.attackMode.ordinal());
+        }
+        if (this.attackStandoffDistance > 0.0D) {
+            tag.putDouble(TAG_ATTACK_STANDOFF, this.attackStandoffDistance);
+        }
     }
 
     @Override
     public void readAdditionalSaveData(CompoundTag tag) {
         super.readAdditionalSaveData(tag);
+        this.owner = tag.hasUUID(TAG_OWNER) ? tag.getUUID(TAG_OWNER) : null;
         this.gunId = tag.contains(TAG_GUN_ID, Tag.TAG_STRING)
                 ? ResourceLocation.tryParse(tag.getString(TAG_GUN_ID))
                 : null;
         this.setReserveAmmo(tag.getInt(TAG_RESERVE_AMMO));
+        int savedMagazine = tag.getInt(TAG_MAGAZINE_AMMO);
         if (this.gunId != null && TaczCompat.isLoaded()
                 && TaczCompat.getGunId(this.getMainHandItem()) == null) {
-            ItemStack gunStack = TaczCompat.createGun(this.gunId, -1);
+            ItemStack gunStack = TaczCompat.createGun(this.gunId, savedMagazine);
             if (!gunStack.isEmpty()) {
                 this.setItemSlot(EquipmentSlot.MAINHAND, gunStack);
             }
@@ -298,6 +380,29 @@ public class RTSSoldierEntity extends PathfinderMob {
         if (TaczCompat.isLoaded() && TaczCompat.getGunId(mainHand) != null) {
             TaczCompat.setDummyAmmo(mainHand, this.getReserveAmmo());
         }
+        this.moveTarget = null;
+        if (tag.contains(TAG_MOVE_TARGET, Tag.TAG_LIST)) {
+            ListTag moveList = tag.getList(TAG_MOVE_TARGET, Tag.TAG_DOUBLE);
+            if (moveList.size() == 3) {
+                this.moveTarget = new Vec3(moveList.getDouble(0), moveList.getDouble(1), moveList.getDouble(2));
+            }
+        }
+        this.attackTarget = null;
+        this.pendingAttackTarget = tag.hasUUID(TAG_ATTACK_TARGET) ? tag.getUUID(TAG_ATTACK_TARGET) : null;
+        this.pendingAttackTargetTicks = 0;
+        this.attackMode = tag.contains(TAG_ATTACK_MODE, Tag.TAG_BYTE)
+                ? AttackMode.byOrdinal(tag.getByte(TAG_ATTACK_MODE))
+                : null;
+        this.attackStandoffDistance = tag.contains(TAG_ATTACK_STANDOFF, Tag.TAG_DOUBLE)
+                ? Math.max(0.0D, tag.getDouble(TAG_ATTACK_STANDOFF))
+                : 0.0D;
+        // Боевые/анимационные состояния после загрузки сбрасываются до следующего приказа.
+        this.rangedCombatActive = false;
+        this.reloadAnimSeenActive = false;
+        this.reloadAnimTicks = 0;
+        this.setAiming(false);
+        this.stopReloadAnimation();
+        this.syncSyncedGunState();
     }
 
     @Nullable
@@ -308,8 +413,10 @@ public class RTSSoldierEntity extends PathfinderMob {
         ResourceLocation handGunId = TaczCompat.getGunId(this.getMainHandItem());
         if (handGunId != null) {
             this.gunId = handGunId;
+            return handGunId;
         }
-        return handGunId;
+        String syncedGunId = this.entityData.get(DATA_GUN_ID);
+        return syncedGunId.isEmpty() ? null : ResourceLocation.tryParse(syncedGunId);
     }
 
     public int getReserveAmmo() {
@@ -340,6 +447,9 @@ public class RTSSoldierEntity extends PathfinderMob {
     }
 
     public int getCurrentMagazineAmmo() {
+        if (this.level() != null && this.level().isClientSide) {
+            return this.entityData.get(DATA_MAGAZINE_AMMO);
+        }
         return TaczCompat.getCurrentAmmo(this.getMainHandItem());
     }
 
@@ -446,10 +556,12 @@ public class RTSSoldierEntity extends PathfinderMob {
         }
         this.stopRangedCombat();
         this.gunId = newGunId;
+        this.entityData.set(DATA_GUN_ID, newGunId.toString());
         this.setItemSlot(EquipmentSlot.MAINHAND, gunStack);
         int reserve = TaczCompat.getMagazineSize(newGunId) * TaczCompat.DEFAULT_RESERVE_MAGAZINES;
         this.setReserveAmmo(reserve);
         TaczCompat.setDummyAmmo(gunStack, reserve);
+        this.syncSyncedGunState();
         return true;
     }
 

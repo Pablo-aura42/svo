@@ -165,3 +165,15 @@
 
 ---
 Сохранено: 2026-12-31. Подпись: Виталик.
+
+## Выполнено — п.9 (2026-12-31)
+
+П.9 выполнен:
+- Синхронизация оружия и магазина: в `SynchedEntityData` добавлены `DATA_GUN_ID` (строка id ствола) и `DATA_MAGAZINE_AMMO` (патроны в магазине); сервер обновляет их каждый тик (`syncSyncedGunState`) и сразу при выдаче ствола. Состояния стрельбы/перезарядки синхронизируются полями из п.6 (`DATA_AIMING`, `DATA_RELOADING`, `DATA_LAST_SHOT_TIME`), запас патронов — `DATA_RESERVE_AMMO`.
+- Клиентские геттеры: `getGunId()` умеет брать id из синхронизируемого поля, `getCurrentMagazineAmmo()` на клиенте возвращает синхронизированное число патронов.
+- Сохранение в NBT (`addAdditionalSaveData` / `readAdditionalSaveData`): владелец (`SvoOwner`), id ствола (`SvoGunId`), запас (`SvoReserveAmmo`), магазин (`SvoMagazineAmmo`, используется при пересоздании ствола, если стак не сохранился), точка движения (`SvoMoveTarget` — список из 3 double), цель атаки по UUID (`SvoAttackTarget`), тип атаки (`SvoAttackMode`) и дистанция (`SvoAttackStandoff`).
+- Цель по UUID восстанавливается лениво в `tickPendingAttackTarget` (до 200 тиков ожидания загрузки сущности); боевые/анимационные флаги после загрузки сбрасываются.
+- Версия мода — `2.9.0`. Сборка `./gradlew build` успешна; jar `svo-2.9.0.jar` обновлён в Prism/CurseForge/Desktop.
+
+---
+Сохранено: 2026-12-31. Подпись: Виталик.
