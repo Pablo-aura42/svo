@@ -1,6 +1,7 @@
 package com.svo.mod.client.renderer;
 
 import com.svo.mod.SvoMod;
+import com.svo.mod.client.model.RTSSoldierModel;
 import com.svo.mod.entity.RTSSoldierEntity;
 import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.model.geom.ModelLayers;
@@ -16,7 +17,7 @@ public class RTSSoldierRenderer extends HumanoidMobRenderer<RTSSoldierEntity, Pl
             new ResourceLocation(SvoMod.MODID, "textures/entity/rts_soldier.png");
 
     public RTSSoldierRenderer(EntityRendererProvider.Context context) {
-        super(context, new PlayerModel<>(context.bakeLayer(ModelLayers.PLAYER), false), 0.5F);
+        super(context, new RTSSoldierModel(context.bakeLayer(ModelLayers.PLAYER)), 0.5F);
     }
 
     @Override

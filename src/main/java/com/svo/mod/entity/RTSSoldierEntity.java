@@ -4,12 +4,14 @@ import com.svo.mod.compat.TaczCompat;
 import com.svo.mod.entity.ai.AttackTargetGoal;
 import com.svo.mod.entity.ai.MoveToClickGoal;
 import com.svo.mod.item.AmmoBoxItem;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
@@ -36,8 +38,17 @@ import java.util.UUID;
 public class RTSSoldierEntity extends PathfinderMob {
     private static final EntityDataAccessor<Integer> DATA_RESERVE_AMMO =
             SynchedEntityData.defineId(RTSSoldierEntity.class, EntityDataSerializers.INT);
+    /** Синхронизируемые на клиент состояния анимаций (идут через стандартный SynchedEntityData). */
+    private static final EntityDataAccessor<Boolean> DATA_AIMING =
+            SynchedEntityData.defineId(RTSSoldierEntity.class, EntityDataSerializers.BOOLEAN);
+    private static final EntityDataAccessor<Boolean> DATA_RELOADING =
+            SynchedEntityData.defineId(RTSSoldierEntity.class, EntityDataSerializers.BOOLEAN);
+    private static final EntityDataAccessor<Integer> DATA_LAST_SHOT_TIME =
+            SynchedEntityData.defineId(RTSSoldierEntity.class, EntityDataSerializers.INT);
     private static final String TAG_GUN_ID = "SvoGunId";
     private static final String TAG_RESERVE_AMMO = "SvoReserveAmmo";
+    /** Страховочный таймаут анимации перезарядки, если TACZ так и не начал перезарядку. */
+    private static final int RELOAD_ANIM_TIMEOUT_TICKS = 200;
     /** Максимальный поворот солдата к точке прицеливания за тик, градусы. */
     private static final float AIM_TURN_SPEED = 20.0F;
     /** Допустимое отклонение от расчётной точки прицеливания перед выстрелом, градусы. */
@@ -54,12 +65,14 @@ public class RTSSoldierEntity extends PathfinderMob {
     @Nullable
     private AttackMode attackMode;
     private double attackStandoffDistance;
-    private boolean aiming;
     @Nullable
     private ResourceLocation gunId;
     private boolean weaponInitialized;
     /** Идёт ли сейчас прицеливание/стрельба по текущей цели (только сервер). */
     private boolean rangedCombatActive;
+    /** Серверное отслеживание фактического старта/окончания перезарядки TACZ. */
+    private boolean reloadAnimSeenActive;
+    private int reloadAnimTicks;
 
     public RTSSoldierEntity(EntityType<? extends PathfinderMob> entityType, Level level) {
         super(entityType, level);
@@ -69,6 +82,9 @@ public class RTSSoldierEntity extends PathfinderMob {
     protected void defineSynchedData() {
         super.defineSynchedData();
         this.entityData.define(DATA_RESERVE_AMMO, 0);
+        this.entityData.define(DATA_AIMING, false);
+        this.entityData.define(DATA_RELOADING, false);
+        this.entityData.define(DATA_LAST_SHOT_TIME, -1000);
     }
 
     public static AttributeSupplier.Builder createAttributes() {
@@ -110,6 +126,40 @@ public class RTSSoldierEntity extends PathfinderMob {
             }
         }
         this.syncReserveAmmoWithGun();
+        this.tickReloadAnimation();
+    }
+
+    /**
+     * Снимает синхронизируемую анимацию перезарядки, когда TACZ реально завершил перезарядку
+     * (или по страховочному таймауту).
+     */
+    private void tickReloadAnimation() {
+        if (!this.isReloadingAnimation()) {
+            return;
+        }
+        if (++this.reloadAnimTicks > RELOAD_ANIM_TIMEOUT_TICKS) {
+            this.stopReloadAnimation();
+            return;
+        }
+        if (TaczCompat.isReloading(this)) {
+            this.reloadAnimSeenActive = true;
+        } else if (this.reloadAnimSeenActive) {
+            this.stopReloadAnimation();
+        }
+    }
+
+    private void startReloadAnimation() {
+        this.reloadAnimSeenActive = false;
+        this.reloadAnimTicks = 0;
+        this.entityData.set(DATA_RELOADING, true);
+    }
+
+    private void stopReloadAnimation() {
+        this.reloadAnimSeenActive = false;
+        this.reloadAnimTicks = 0;
+        if (this.entityData.get(DATA_RELOADING)) {
+            this.entityData.set(DATA_RELOADING, false);
+        }
     }
 
     /**
@@ -279,17 +329,38 @@ public class RTSSoldierEntity extends PathfinderMob {
         return range > 0.0D ? range : 2.0D;
     }
 
+    /** Стойка прицеливания/стрельбы (синхронизируется на клиент для анимации). */
     public boolean isAiming() {
-        return this.aiming;
+        return this.entityData.get(DATA_AIMING);
     }
 
     public void setAiming(boolean aiming) {
-        this.aiming = aiming;
+        this.entityData.set(DATA_AIMING, aiming);
+    }
+
+    /** Активна ли сейчас анимация перезарядки на клиенте. */
+    public boolean isReloadingAnimation() {
+        return this.entityData.get(DATA_RELOADING);
+    }
+
+    /** Время последнего успешного выстрела (тики gameTime, int с переполнением). */
+    public int getLastShotTime() {
+        return this.entityData.get(DATA_LAST_SHOT_TIME);
+    }
+
+    /** Сколько тиков прошло с последнего выстрела; большое число, если выстрела ещё не было. */
+    public int getTicksSinceLastShot() {
+        if (this.level() == null) {
+            return Integer.MAX_VALUE;
+        }
+        int elapsed = (int) this.level().getGameTime() - this.getLastShotTime();
+        return elapsed >= 0 ? elapsed : Integer.MAX_VALUE;
     }
 
     /** Сбрасывает состояние прицеливания/перезарядки TACZ при выходе из огневого боя. */
     public void stopRangedCombat() {
-        this.aiming = false;
+        this.setAiming(false);
+        this.stopReloadAnimation();
         if (!this.rangedCombatActive) {
             return;
         }
@@ -369,7 +440,7 @@ public class RTSSoldierEntity extends PathfinderMob {
                 ? Math.min(standoffDistance, 128.0D)
                 : 0.0D;
         this.moveTarget = null;
-        this.aiming = false;
+        this.setAiming(false);
     }
 
     @Nullable
@@ -387,7 +458,7 @@ public class RTSSoldierEntity extends PathfinderMob {
         this.attackTarget = null;
         this.attackMode = null;
         this.attackStandoffDistance = 0.0D;
-        this.aiming = false;
+        this.setAiming(false);
     }
 
     /**
@@ -403,7 +474,7 @@ public class RTSSoldierEntity extends PathfinderMob {
             this.rangedCombatActive = true;
             TaczCompat.drawGun(this);
         }
-        this.aiming = true;
+        this.setAiming(true);
         TaczCompat.aim(this, true);
 
         // Ось Y (поворот) держим у цели (LookControl в Goal), ось X доводим до
@@ -426,8 +497,15 @@ public class RTSSoldierEntity extends PathfinderMob {
         // поворота солдата (LookControl держит ось Y у цели, rotateTowards — ось X).
         TaczCompat.ShootOutcome outcome = TaczCompat.shoot(this, null, null);
         switch (outcome) {
+            case SUCCESS -> {
+                this.entityData.set(DATA_LAST_SHOT_TIME, (int) this.level().getGameTime());
+                this.spawnMuzzleFlash();
+            }
             case NO_AMMO -> {
                 if (this.getReserveAmmo() > 0) {
+                    if (!this.isReloadingAnimation()) {
+                        this.startReloadAnimation();
+                    }
                     TaczCompat.reload(this);
                 } else {
                     // Патронов нет ни в магазине, ни в запасе — выходим из огневого боя.
@@ -437,9 +515,23 @@ public class RTSSoldierEntity extends PathfinderMob {
             case NEED_BOLT -> TaczCompat.bolt(this);
             case NOT_DRAW -> TaczCompat.drawGun(this);
             default -> {
-                // SUCCESS / COOL_DOWN / IS_DRAWING / IS_RELOADING / IS_BOLTING — ждём следующий тик.
+                // COOL_DOWN / IS_DRAWING / IS_RELOADING / IS_BOLTING — ждём следующий тик.
             }
         }
+    }
+
+    /** Вспышка у дульного среза при успешном выстреле (частицы видны всем рядом). */
+    private void spawnMuzzleFlash() {
+        if (!(this.level() instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        Vec3 muzzle = this.getEyePosition()
+                .add(this.getLookAngle().scale(1.2D))
+                .add(0.0D, -MUZZLE_EYE_DROP, 0.0D);
+        serverLevel.sendParticles(ParticleTypes.FLAME, muzzle.x, muzzle.y, muzzle.z,
+                2, 0.02D, 0.02D, 0.02D, 0.01D);
+        serverLevel.sendParticles(ParticleTypes.SMOKE, muzzle.x, muzzle.y, muzzle.z,
+                2, 0.03D, 0.03D, 0.03D, 0.005D);
     }
 
     /** Доводит ось X (наклон) к запрошенной pitch за тики не быстрее 20 градусов/тик. */

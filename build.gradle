@@ -12,7 +12,7 @@ plugins {
 
 // Версия: <этап>.<пункт>.<патч>.
 // Например, этап 2, пункт 4 -> 2.4.0
-version = '2.5.0'
+version = '2.6.0'
 group = 'com.svo.mod'
 base.archivesName = 'svo'
 
