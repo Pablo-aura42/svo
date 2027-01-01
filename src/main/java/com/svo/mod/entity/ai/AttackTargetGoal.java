@@ -87,7 +87,8 @@ public class AttackTargetGoal extends Goal {
     }
 
     private void tickRanged(Entity target) {
-        this.soldier.getLookControl().setLookAt(target, 30.0F, 30.0F);
+        // Прицеливание по yaw/pitch делает сам солдат в tickRangedAttack (с баллистикой),
+        // LookControl не используем: он крутит только yHeadRot, а TACZ стреляет по yRot.
         double range = Math.max(1.0D, this.soldier.getAttackRange());
         boolean inRange = this.soldier.distanceToSqr(target) <= range * range;
         if (inRange && hasLineOfFire(this.soldier, target)) {

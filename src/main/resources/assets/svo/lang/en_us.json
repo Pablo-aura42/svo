@@ -8,6 +8,6 @@
   "message.svo.attack_order": "Attack order: %s soldier(s)",
   "screen.svo.rts_title": "Command Tablet",
   "screen.svo.rts_hint": "LMB — select unit, drag — select group, Shift+LMB — add/remove",
-  "screen.svo.rts_hint2": "RMB — order selected, WASD — camera, arrows — tilt/rotate, wheel — zoom, Esc — exit",
+  "screen.svo.rts_hint2": "RMB — order selected, cursor at screen edge / hold middle mouse — camera, wheel — zoom, Esc — exit",
   "screen.svo.rts_selected": "Selected units: %s"
 }

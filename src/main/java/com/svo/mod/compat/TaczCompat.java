@@ -1,5 +1,6 @@
 package com.svo.mod.compat;
 
+import com.svo.mod.SvoMod;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
@@ -49,11 +50,44 @@ public final class TaczCompat {
         OTHER
     }
 
+    /** Кэш проверки наличия API TACZ; false, если мода нет или его API несовместимо. */
+    @Nullable
+    private static Boolean apiAvailable;
+
     private TaczCompat() {
     }
 
+    /**
+     * Доступна ли интеграция с TACZ: мод загружен и в нём присутствуют ключевые классы API.
+     * При несовместимой версии TACZ интеграция отключается, а мод продолжает работать
+     * в режиме без TACZ (солдаты воюют в ближнем бою).
+     */
     public static boolean isLoaded() {
-        return ModList.get().isLoaded(MOD_ID);
+        if (!ModList.get().isLoaded(MOD_ID)) {
+            return false;
+        }
+        if (apiAvailable == null) {
+            apiAvailable = checkTaczApi();
+        }
+        return apiAvailable;
+    }
+
+    private static boolean checkTaczApi() {
+        try {
+            ClassLoader loader = TaczCompat.class.getClassLoader();
+            for (String className : new String[]{
+                    "com.tacz.guns.api.TimelessAPI",
+                    "com.tacz.guns.api.entity.IGunOperator",
+                    "com.tacz.guns.api.item.IGun",
+                    "com.tacz.guns.api.item.builder.GunItemBuilder"
+            }) {
+                Class.forName(className, false, loader);
+            }
+            return true;
+        } catch (Throwable throwable) {
+            SvoMod.LOGGER.warn("SVO: TACZ is loaded but its API is incompatible, disabling TACZ integration", throwable);
+            return false;
+        }
     }
 
     @Nullable

@@ -33,7 +33,7 @@ import java.util.Set;
 /**
  * RTS-экран планшета: прозрачный оверлей без затемнения и паузы.
  * ЛКМ — выбор юнита/рамкой, ПКМ — приказ выбранным (или всем рядом),
- * WASD — движение камеры, стрелки — наклон/поворот.
+ * стрелки и перетаскивание зажатым колесом мыши — движение камеры.
  */
 @OnlyIn(Dist.CLIENT)
 public class RtsCommandScreen extends Screen {
@@ -47,6 +47,7 @@ public class RtsCommandScreen extends Screen {
     private double dragStartY;
     private double dragCurrentX;
     private double dragCurrentY;
+    private boolean middleDragging;
 
     public RtsCommandScreen() {
         super(Component.translatable("screen.svo.rts_title"));
@@ -70,6 +71,13 @@ public class RtsCommandScreen extends Screen {
             return;
         }
         RtsMode.tickControls(mc);
+        if (!middleDragging) {
+            double guiScale = (double) mc.getWindow().getGuiScaledWidth()
+                    / (double) mc.getWindow().getScreenWidth();
+            double mouseX = mc.mouseHandler.xpos() * guiScale;
+            double mouseY = mc.mouseHandler.ypos() * guiScale;
+            RtsMode.edgePan(mouseX, mouseY, this.width, this.height);
+        }
         selectedIds.removeIf(id -> {
             if (mc.level == null) {
                 return true;
@@ -130,6 +138,10 @@ public class RtsCommandScreen extends Screen {
             handleCommand(mouseX, mouseY);
             return true;
         }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+            middleDragging = true;
+            return true;
+        }
         return super.mouseClicked(mouseX, mouseY, button);
     }
 
@@ -138,6 +150,11 @@ public class RtsCommandScreen extends Screen {
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && dragging) {
             dragCurrentX = mouseX;
             dragCurrentY = mouseY;
+            return true;
+        }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE && middleDragging) {
+            double fov = this.minecraft != null ? this.minecraft.options.fov().get() : 70.0D;
+            RtsMode.panByPixels(dragX, dragY, this.height, fov);
             return true;
         }
         return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
@@ -150,6 +167,10 @@ public class RtsCommandScreen extends Screen {
             dragCurrentY = mouseY;
             dragging = false;
             finishSelection(mouseX, mouseY);
+            return true;
+        }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE && middleDragging) {
+            middleDragging = false;
             return true;
         }
         return super.mouseReleased(mouseX, mouseY, button);

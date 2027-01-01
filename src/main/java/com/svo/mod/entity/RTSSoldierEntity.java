@@ -1,5 +1,6 @@
 package com.svo.mod.entity;
 
+import com.svo.mod.SvoMod;
 import com.svo.mod.compat.TaczCompat;
 import com.svo.mod.entity.ai.AttackTargetGoal;
 import com.svo.mod.entity.ai.MoveToClickGoal;
@@ -95,6 +96,10 @@ public class RTSSoldierEntity extends PathfinderMob {
     @Nullable
     private UUID pendingAttackTarget;
     private int pendingAttackTargetTicks;
+    /** Поворот корпуса/наклона к цели, применяется после super.tick() (после LookControl). */
+    private boolean aimRotationPending;
+    private float pendingAimYaw;
+    private float pendingAimPitch;
 
     public RTSSoldierEntity(EntityType<? extends PathfinderMob> entityType, Level level) {
         super(entityType, level);
@@ -142,6 +147,7 @@ public class RTSSoldierEntity extends PathfinderMob {
         if (this.level().isClientSide) {
             return;
         }
+        this.applyPendingAimRotation();
         // Для /summon и прочих способов спавна без жетона: выдать оружие по умолчанию.
         if (!this.weaponInitialized) {
             this.weaponInitialized = true;
@@ -524,6 +530,7 @@ public class RTSSoldierEntity extends PathfinderMob {
     /** Сбрасывает состояние прицеливания/перезарядки TACZ при выходе из огневого боя. */
     public void stopRangedCombat() {
         this.setAiming(false);
+        this.aimRotationPending = false;
         this.stopReloadAnimation();
         if (!this.rangedCombatActive) {
             return;
@@ -646,12 +653,15 @@ public class RTSSoldierEntity extends PathfinderMob {
         this.setAiming(true);
         TaczCompat.aim(this, true);
 
-        // Ось Y (поворот) держим у цели (LookControl в Goal), ось X доводим до
-        // компенсированной вертикальной позиции пули (падение гравитации).
+        // Ось Y (yaw по dx/dz — участвует ось Z) и ось X (pitch с компенсацией падения пули)
+        // доводим сами: LookControl поворачивает только голову (yHeadRot), а getLookAngle()
+        // у сущности берёт yRot корпуса, и к тому же LookControl перезаписывает XRot без баллистики.
+        float desiredYaw = this.computeAimYaw(target);
         float desiredPitch = this.computeAimPitch(target);
-        this.rotateTowards(desiredPitch);
+        this.queueAimRotation(desiredYaw, desiredPitch);
 
-        if (Math.abs(Mth.wrapDegrees(desiredPitch - this.getXRot())) > FIRE_ANGLE_TOLERANCE) {
+        if (Math.abs(Mth.wrapDegrees(desiredYaw - this.getYRot())) > FIRE_ANGLE_TOLERANCE
+                || Math.abs(Mth.wrapDegrees(desiredPitch - this.getXRot())) > FIRE_ANGLE_TOLERANCE) {
             return;
         }
         // Ждём завершения доставания ствола и прицеливания (точность TACZ для AIM-режима).
@@ -663,7 +673,7 @@ public class RTSSoldierEntity extends PathfinderMob {
         }
 
         // pitch/yaw не передаются — TACZ берёт направление из текущего
-        // поворота солдата (LookControl держит ось Y у цели, rotateTowards — ось X).
+        // поворота солдата (yRot корпуса и XRot наклона, выставленных нами).
         TaczCompat.ShootOutcome outcome = TaczCompat.shoot(this, null, null);
         switch (outcome) {
             case SUCCESS -> {
@@ -708,19 +718,41 @@ public class RTSSoldierEntity extends PathfinderMob {
                 2, 0.03D, 0.03D, 0.03D, 0.005D);
     }
 
-    /** Доводит ось X (наклон) к запрошенной pitch за тики не быстрее 20 градусов/тик. */
-    private void rotateTowards(float desiredPitch) {
+    /** Yaw на цель по dx/dz (ось Z учитывается через atan2). */
+    private float computeAimYaw(Entity target) {
+        Vec3 aimPoint = target.getBoundingBox().getCenter();
+        double dx = aimPoint.x - this.getX();
+        double dz = aimPoint.z - this.getZ();
+        return (float) (Mth.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F;
+    }
+
+    /** Планирует доворот корпуса и наклона к цели не быстрее 20 градусов/тик. */
+    private void queueAimRotation(float desiredYaw, float desiredPitch) {
+        float yawDelta = Mth.clamp(Mth.wrapDegrees(desiredYaw - this.getYRot()), -AIM_TURN_SPEED, AIM_TURN_SPEED);
         float pitchDelta = Mth.clamp(Mth.wrapDegrees(desiredPitch - this.getXRot()), -AIM_TURN_SPEED, AIM_TURN_SPEED);
-        float pitch = Mth.clamp(this.getXRot() + pitchDelta, -90.0F, 90.0F);
-        this.setXRot(pitch);
-        this.setYHeadRot(this.getYRot());
+        this.pendingAimYaw = this.getYRot() + yawDelta;
+        this.pendingAimPitch = Mth.clamp(this.getXRot() + pitchDelta, -90.0F, 90.0F);
+        this.aimRotationPending = true;
+    }
+
+    /** Применяет запланированный поворот после super.tick(), чтобы LookControl его не перезаписал. */
+    private void applyPendingAimRotation() {
+        if (!this.aimRotationPending) {
+            return;
+        }
+        this.aimRotationPending = false;
+        this.setYRot(this.pendingAimYaw);
+        this.setXRot(this.pendingAimPitch);
+        this.setYBodyRot(this.pendingAimYaw);
+        this.setYHeadRot(this.pendingAimYaw);
     }
 
     /**
-     * Вычисляет pitch (угол возвышения, градусы, положительный — вверх) для попадания
-     * в центр цели с учётом баллистики TACZ: старт от точки выстрела (глаз минус 0.1),
-     * пуля летит distance / v тиков, гравитация g отнимает g * t^2 / 2 по y,
-     * цель движется — ведём её на время полёта.
+     * Вычисляет pitch в конвенции Minecraft (положительный — вниз, отрицательный — вверх)
+     * для попадания в центр цели с учётом баллистики TACZ: старт от точки выстрела
+     * (глаз минус 0.1), пуля летит distance / v тиков, гравитация g отнимает g * t^2 / 2
+     * по y, цель движется — ведём её на время полёта. Угол возвышения считаем вверх
+     * положительным, затем инвертируем под сигнатуру getXRot().
      */
     private float computeAimPitch(Entity target) {
         Vec3 from = new Vec3(this.getX(), this.getEyeY() - MUZZLE_EYE_DROP, this.getZ());
@@ -731,8 +763,8 @@ public class RTSSoldierEntity extends PathfinderMob {
         TaczCompat.Ballistics ballistics = TaczCompat.getBallistics(this.getGunId());
         double horizontal = Math.hypot(dx, dz);
         if (ballistics == null || !(ballistics.speed() > 0.0F) || horizontal < 1.0E-4D) {
-            float pitch = (float) Math.toDegrees(Math.atan2(dy, Math.max(horizontal, 1.0E-4D)));
-            return Mth.clamp(pitch, -90.0F, 90.0F);
+            float elevation = (float) Math.toDegrees(Math.atan2(dy, Math.max(horizontal, 1.0E-4D)));
+            return Mth.clamp(-elevation, -90.0F, 90.0F);
         }
         double v = ballistics.speedPerTick();
         double distance = horizontal;
@@ -741,7 +773,7 @@ public class RTSSoldierEntity extends PathfinderMob {
         double leadY = target.getDeltaMovement().y * t;
         double climb = (dy + leadY + 0.5D * ballistics.gravity() * t * t) / (v * t);
         climb = Math.max(-1.0D, Math.min(1.0D, climb));
-        float pitch = (float) Math.toDegrees(Math.asin(climb));
-        return Mth.clamp(pitch, -90.0F, 90.0F);
+        float elevation = (float) Math.toDegrees(Math.asin(climb));
+        return Mth.clamp(-elevation, -90.0F, 90.0F);
     }
 }

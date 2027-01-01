@@ -12,7 +12,7 @@ plugins {
 
 // Версия: <этап>.<пункт>.<патч>.
 // Например, этап 2, пункт 4 -> 2.4.0
-version = '2.9.0'
+version = '2.9.3'
 group = 'com.svo.mod'
 base.archivesName = 'svo'
 
@@ -77,8 +77,13 @@ dependencies {
     // Minecraft/Forge itself
     implementation minecraft.dependency("net.minecraftforge:forge:$minecraft_version-$forge_version")
     // A 3rd party mod, which needs to be deobfuscated from SRG names to the mappings we're using
-    // TACZ (Timeless and Classics Zero) 1.20.1 Forge — локальный артефакт в libs/maven
-    implementation renamer.dependency('com.tacz:tacz-forge:1.20.1-1.2.0-hotfix2') {
+    // TACZ (Timeless and Classics Zero) 1.20.1 Forge — локальный артефакт в libs/maven.
+    // -PwithoutTacz оставляет TACZ только на этапе компиляции (тест запуска без TACZ в рантайме).
+    if (providers.gradleProperty('withoutTacz').isPresent()) {
+        compileOnly renamer.dependency('com.tacz:tacz-forge:1.20.1-1.2.0-hotfix2')
+    } else {
+        implementation renamer.dependency('com.tacz:tacz-forge:1.20.1-1.2.0-hotfix2') {
+        }
     }
     // annotationProcessor 'org.spongepowered:mixin:0.8.7:processor'
 }
@@ -120,6 +125,9 @@ tasks.named('jar', Jar) {
     // By assigning this archive classifier, jar file name will end in '-unobfuscated'
     // e.g. 'examplemod-1.0-unobfuscated.jar'
     archiveClassifier = 'unobfuscated'
+    // Автотесты и их структура нужны только в dev-окружении, в релизный jar не входят.
+    exclude('com/svo/mod/gametest/**')
+    exclude('data/svo/structures/svogametests.empty.nbt')
 }
 
 // Set the default mappings file to our default minecraft dependency

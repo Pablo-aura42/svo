@@ -12,8 +12,9 @@ import org.lwjgl.glfw.GLFW;
 import javax.annotation.Nullable;
 
 /**
- * Клиентское состояние RTS-режима: свободная камера над картой, наклон/поворот,
- * перемещение WASD, зум колесом и проекция мира на экран.
+ * Клиентское состояние RTS-режима: свободная камера над картой,
+ * перемещение стрелками и перетаскиванием зажатым колесом мыши, зум колесом
+ * и проекция мира на экран.
  */
 @OnlyIn(Dist.CLIENT)
 public final class RtsMode {
@@ -28,7 +29,8 @@ public final class RtsMode {
     public static final float MAX_PITCH = 89.0F;
 
     private static final double ZOOM_STEP = 3.0D;
-    private static final float ROTATE_SPEED = 1.5F;
+    /** Ширина краевой зоны (GUI-пиксели), у края экрана камера едет сама, как в Dota. */
+    private static final double EDGE_MARGIN = 8.0D;
 
     private static boolean active;
     private static double distance = DEFAULT_DISTANCE;
@@ -78,58 +80,51 @@ public final class RtsMode {
         distance = Mth.clamp(distance - scrollDelta * ZOOM_STEP, MIN_DISTANCE, MAX_DISTANCE);
     }
 
-    /** Обработка WASD (перемещение фокуса) и стрелок (наклон/поворот) раз в игровой тик. */
+    /**
+     * Перемещение камеры перетаскиванием зажатым колесом мыши (camera grip как в Dota):
+     * точка мира под курсором «прилипает» к нему, поэтому камера едет в сторону,
+     * противоположную движению мыши (тянешь мышь влево — камера едет вправо).
+     */
+    public static void panByPixels(double deltaX, double deltaY, int viewportHeight, double fov) {
+        if (!active || viewportHeight <= 0) {
+            return;
+        }
+        double unitsPerPixel = 2.0D * distance * Math.tan(Math.toRadians(fov) * 0.5D) / viewportHeight;
+        double yawRad = Math.toRadians(yaw);
+        double fx = -Math.sin(yawRad);
+        double fz = Math.cos(yawRad);
+        double rx = -Math.cos(yawRad);
+        double rz = -Math.sin(yawRad);
+        focusX += (-rx * deltaX + fx * deltaY) * unitsPerPixel;
+        focusZ += (-rz * deltaX + fz * deltaY) * unitsPerPixel;
+    }
+
+    /**
+     * Перемещение камеры стрелками (в сторону нажатой стрелки) раз в игровой тик.
+     * WASD свободны: камера ими не управляется.
+     */
     public static void tickControls(Minecraft mc) {
         if (!active || mc.player == null) {
             return;
         }
         long window = mc.getWindow().getWindow();
 
-        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_UP)) {
-            pitch -= ROTATE_SPEED;
-        }
-        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_DOWN)) {
-            pitch += ROTATE_SPEED;
-        }
-        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT)) {
-            yaw -= ROTATE_SPEED;
-        }
-        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT)) {
-            yaw += ROTATE_SPEED;
-        }
-        pitch = Mth.clamp(pitch, MIN_PITCH, MAX_PITCH);
-
         double forward = 0.0D;
         double strafe = 0.0D;
-        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_W)) {
+        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_UP)) {
             forward += 1.0D;
         }
-        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_S)) {
+        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_DOWN)) {
             forward -= 1.0D;
         }
-        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_D)) {
+        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT)) {
             strafe += 1.0D;
         }
-        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_A)) {
+        if (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT)) {
             strafe -= 1.0D;
         }
         if (forward != 0.0D || strafe != 0.0D) {
-            double yawRad = Math.toRadians(yaw);
-            // Взгляд на землю: forward = (-sin(yaw), 0, cos(yaw)), right = (-cos(yaw), 0, -sin(yaw)).
-            double fx = -Math.sin(yawRad);
-            double fz = Math.cos(yawRad);
-            double rx = -Math.cos(yawRad);
-            double rz = -Math.sin(yawRad);
-            double dx = fx * forward + rx * strafe;
-            double dz = fz * forward + rz * strafe;
-            double len = Math.sqrt(dx * dx + dz * dz);
-            if (len > 1.0E-6D) {
-                dx /= len;
-                dz /= len;
-                double speed = Math.max(0.25D, distance * 0.025D);
-                focusX += dx * speed;
-                focusZ += dz * speed;
-            }
+            moveFocus(forward, strafe);
         }
 
         // Фокус может только подниматься вслед за рельефом (например, на холм),
@@ -147,6 +142,52 @@ public final class RtsMode {
                 }
             }
         }
+    }
+
+    /** Двигает фокус камеры по земле: forward — вперёд/вверх по экрану, strafe — вправо по экрану. */
+    private static void moveFocus(double forward, double strafe) {
+        double yawRad = Math.toRadians(yaw);
+        // Взгляд на землю: forward = (-sin(yaw), 0, cos(yaw)), right = (-cos(yaw), 0, -sin(yaw)).
+        double fx = -Math.sin(yawRad);
+        double fz = Math.cos(yawRad);
+        double rx = -Math.cos(yawRad);
+        double rz = -Math.sin(yawRad);
+        double dx = fx * forward + rx * strafe;
+        double dz = fz * forward + rz * strafe;
+        double len = Math.sqrt(dx * dx + dz * dz);
+        if (len <= 1.0E-6D) {
+            return;
+        }
+        // Диагональ не быстрее прямой, а частичное нажатие (край экрана) — плавнее.
+        double strength = Math.min(1.0D, len);
+        dx /= len;
+        dz /= len;
+        double speed = Math.max(0.25D, distance * 0.025D) * strength;
+        focusX += dx * speed;
+        focusZ += dz * speed;
+    }
+
+    /**
+     * Панорамирование у краёв экрана (edge pan как в Dota): чем ближе курсор к краю,
+     * тем быстрее камера едет в эту сторону.
+     */
+    public static void edgePan(double mouseX, double mouseY, int viewportWidth, int viewportHeight) {
+        if (!active || viewportWidth <= 0 || viewportHeight <= 0) {
+            return;
+        }
+        double left = clampStrength((EDGE_MARGIN - mouseX) / EDGE_MARGIN);
+        double right = clampStrength((mouseX - (viewportWidth - EDGE_MARGIN)) / EDGE_MARGIN);
+        double top = clampStrength((EDGE_MARGIN - mouseY) / EDGE_MARGIN);
+        double bottom = clampStrength((mouseY - (viewportHeight - EDGE_MARGIN)) / EDGE_MARGIN);
+        double forward = top - bottom;
+        double strafe = right - left;
+        if (forward != 0.0D || strafe != 0.0D) {
+            moveFocus(forward, strafe);
+        }
+    }
+
+    private static double clampStrength(double value) {
+        return Math.max(0.0D, Math.min(1.0D, value));
     }
 
     /** Направление взгляда камеры. */
